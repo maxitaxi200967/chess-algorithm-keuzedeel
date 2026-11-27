@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Schaakspel
@@ -13,10 +14,15 @@ namespace Schaakspel
         private int _geselecteerdeRij = -1;
         private int _geselecteerdeKolom = -1;
         private List<Zet> _beschikbareZetten = new List<Zet>();
+        private Zet _laatsteEngineZet;
+        private bool _computerDenkt;
+        private int _spelVersie;
 
         // Kleuren voor het schaakbord
         private readonly Color _kleurLicht = Color.FromArgb(240, 217, 181);
         private readonly Color _kleurDonker = Color.FromArgb(181, 136, 99);
+        private readonly Color _kleurLaatsteZetLicht = Color.FromArgb(247, 223, 118);
+        private readonly Color _kleurLaatsteZetDonker = Color.FromArgb(214, 178, 72);
         private readonly Color _kleurSelectie = Color.FromArgb(186, 202, 68);
         private readonly Color _kleurOptie = Color.FromArgb(129, 182, 76);
         private readonly Color _kleurSchaak = Color.FromArgb(235, 97, 80);
@@ -61,6 +67,11 @@ namespace Schaakspel
 
         private void VeldKnop_Click(object sender, EventArgs e)
         {
+            if (_computerDenkt || _bord.AanDeBeurt != Kleur.Wit)
+            {
+                return;
+            }
+
             Button geklikteKnop = (Button)sender;
             Point punt = (Point)geklikteKnop.Tag;
             int r = punt.X;
@@ -76,8 +87,8 @@ namespace Schaakspel
                 if (gekozenZet != null)
                 {
                     // Geldige zet uitvoeren
+                    DeselecteerZonderUpdate();
                     VoerZetUit(gekozenZet);
-                    Deselecteer();
                     return;
                 }
                 else if (gekliktStuk != null && gekliktStuk.Kleur == _bord.AanDeBeurt)
@@ -115,24 +126,70 @@ namespace Schaakspel
 
         private void Deselecteer()
         {
-            _geselecteerdeRij = -1;
-            _geselecteerdeKolom = -1;
-            _beschikbareZetten.Clear();
+            DeselecteerZonderUpdate();
             UpdateBordWeergave();
         }
 
-        private void VoerZetUit(Zet zet)
+        private void DeselecteerZonderUpdate()
         {
+            _geselecteerdeRij = -1;
+            _geselecteerdeKolom = -1;
+            _beschikbareZetten.Clear();
+        }
+
+        private async void VoerZetUit(Zet zet)
+        {
+            PasZetToeInUi(zet);
+            ControleerSpelstatus();
+
+            if (_bord.AanDeBeurt == Kleur.Zwart && !_bord.IsSchaakmat() && !_bord.IsPat())
+            {
+                _computerDenkt = true;
+                int huidigeVersie = _spelVersie;
+                lblStatus.ForeColor = Color.DarkBlue;
+                lblStatus.Text = "Engine denkt...";
+                pnlBord.Refresh();
+
+                SchaakBord kopie = _bord.Kloon();
+                Zet computerZet = await Task.Run(() => algoritme.KiesZet(kopie));
+
+                if (IsDisposed || huidigeVersie != _spelVersie)
+                {
+                    return;
+                }
+
+                _computerDenkt = false;
+
+                if (computerZet != null)
+                {
+                    PasZetToeInUi(computerZet);
+                    bool isSchaak = _bord.StaatSchaak(_bord.AanDeBeurt);
+                    GeluidSpeler.SpeelEngineZetGeluid(computerZet, isSchaak);
+                    ControleerSpelstatus();
+                }
+            }
+        }
+
+        private void PasZetToeInUi(Zet zet)
+        {
+            string speler = _bord.AanDeBeurt == Kleur.Wit ? "Wit" : "Zwart";
             _bord.DoeZet(zet);
-            lstGeschiedenis.Items.Add($"{lstGeschiedenis.Items.Count + 1}. {zet}");
+
+            if (zet.VerplaatstStuk.Kleur == Kleur.Zwart)
+            {
+                _laatsteEngineZet = zet;
+            }
+
+            lstGeschiedenis.Items.Add($"{lstGeschiedenis.Items.Count + 1}. {speler}: {zet}");
             lstGeschiedenis.TopIndex = lstGeschiedenis.Items.Count - 1;
 
             UpdateBordWeergave();
-            ControleerSpelstatus();
         }
 
         private void UpdateBordWeergave()
         {
+            Zet laatsteZet = _bord.LaatsteZet;
+
             for (int r = 0; r < 8; r++)
             {
                 for (int k = 0; k < 8; k++)
@@ -143,6 +200,14 @@ namespace Schaakspel
                     // Basiskleur van het veld (schaakbord patroon)
                     bool isLicht = (r + k) % 2 == 0;
                     btn.BackColor = isLicht ? _kleurLicht : _kleurDonker;
+
+                    // Highlight voor laatst gespeelde zet (van- en naar-veld)
+                    if (laatsteZet != null &&
+                        ((r == laatsteZet.VanRij && k == laatsteZet.VanKolom) ||
+                         (r == laatsteZet.NaarRij && k == laatsteZet.NaarKolom)))
+                    {
+                        btn.BackColor = isLicht ? _kleurLaatsteZetLicht : _kleurLaatsteZetDonker;
+                    }
 
                     // Stuk symbool en tekstkleur
                     if (stuk != null)
@@ -182,6 +247,54 @@ namespace Schaakspel
             int score = _bord.Evalueer();
             string scoreTekst = score > 0 ? $"+{score}" : $"{score}";
             lblScore.Text = $"Materiaal score: {scoreTekst}";
+
+            lblLaatsteZet.Text = FormateerEngineZet(_laatsteEngineZet);
+        }
+
+        private static string FormateerEngineZet(Zet zet)
+        {
+            if (zet == null)
+            {
+                return "Engine zet: nog geen";
+            }
+
+            string symbool = zet.VerplaatstStuk != null ? zet.VerplaatstStuk.Symbool : "";
+            string stukNaam = StukNaam(zet.VerplaatstStuk);
+
+            if (zet.IsRokade)
+            {
+                string soort = zet.NaarKolom > zet.VanKolom ? "Korte rokade (O-O)" : "Lange rokade (O-O-O)";
+                return $"Engine: {symbool} {soort}";
+            }
+
+            string van = VeldNaam(zet.VanRij, zet.VanKolom);
+            string naar = VeldNaam(zet.NaarRij, zet.NaarKolom);
+            string pijl = zet.GeslagenStuk != null ? "x" : "→";
+            string extra = zet.IsEnPassant ? " (e.p.)" : (zet.IsPromotie ? " =Dame" : "");
+
+            return $"Engine: {symbool} {stukNaam} {van} {pijl} {naar}{extra}";
+        }
+
+        private static string VeldNaam(int rij, int kolom)
+        {
+            char letter = (char)('a' + kolom);
+            int cijfer = 8 - rij;
+            return $"{letter}{cijfer}";
+        }
+
+        private static string StukNaam(SchaakStuk stuk)
+        {
+            if (stuk == null) return "";
+            switch (stuk.Type)
+            {
+                case StukType.Pion: return "Pion";
+                case StukType.Paard: return "Paard";
+                case StukType.Loper: return "Loper";
+                case StukType.Toren: return "Toren";
+                case StukType.Dame: return "Dame";
+                case StukType.Koning: return "Koning";
+                default: return "";
+            }
         }
 
         private void ControleerSpelstatus()
@@ -189,15 +302,16 @@ namespace Schaakspel
             if (_bord.IsSchaakmat())
             {
                 Kleur winnaar = (_bord.AanDeBeurt == Kleur.Wit) ? Kleur.Zwart : Kleur.Wit;
+                string resultaat = PgnExporter.BepaalResultaat(_bord);
                 lblStatus.ForeColor = Color.Red;
                 lblStatus.Text = $"SCHAAKMAT! {winnaar} wint!";
-                MessageBox.Show($"Schaakmat! {winnaar} heeft gewonnen.", "Spel Afgelopen", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ToonPgnVenster("Spel Afgelopen - PGN", $"Schaakmat! {winnaar} heeft gewonnen ({resultaat}).");
             }
             else if (_bord.IsPat())
             {
                 lblStatus.ForeColor = Color.Orange;
                 lblStatus.Text = "PAT (Remise)!";
-                MessageBox.Show("Remise door pat. Er zijn geen legale zetten meer.", "Remise", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ToonPgnVenster("Remise - PGN", "Remise door pat (1/2-1/2). Er zijn geen legale zetten meer.");
             }
             else if (_bord.StaatSchaak(_bord.AanDeBeurt))
             {
@@ -211,12 +325,33 @@ namespace Schaakspel
             }
         }
 
+        private void ToonPgnVenster(string titel, string samenvatting)
+        {
+            string pgn = PgnExporter.GenereerPgn(_bord);
+            using (var dialoog = new PgnDialoog(titel, samenvatting, pgn))
+            {
+                dialoog.ShowDialog(this);
+            }
+        }
+
+        private void btnPgn_Click(object sender, EventArgs e)
+        {
+            string resultaat = PgnExporter.BepaalResultaat(_bord);
+            string samenvatting = _bord.IsSchaakmat() || _bord.IsPat()
+                ? $"Partij afgelopen ({resultaat})."
+                : "Huidige partij (nog bezig):";
+            ToonPgnVenster("Partij PGN", samenvatting);
+        }
+
         private void btnNieuwSpel_Click(object sender, EventArgs e)
         {
+            _spelVersie++;
+            _computerDenkt = false;
             _bord.ResetBord();
             _geselecteerdeRij = -1;
             _geselecteerdeKolom = -1;
             _beschikbareZetten.Clear();
+            _laatsteEngineZet = null;
             lstGeschiedenis.Items.Clear();
             lblStatus.ForeColor = Color.DarkGreen;
             lblStatus.Text = "Nieuw spel gestart";
@@ -225,12 +360,27 @@ namespace Schaakspel
 
         private void btnOngedaanMaken_Click(object sender, EventArgs e)
         {
-            _bord.MaakZetOngedaan();
-            if (lstGeschiedenis.Items.Count > 0)
+            if (_computerDenkt)
             {
-                lstGeschiedenis.Items.RemoveAt(lstGeschiedenis.Items.Count - 1);
+                return;
             }
+
+            // Als Wit aan de beurt is na een engine-zet, draai zowel de engine-zet als de speler-zet terug
+            int aantalTerug = (_bord.AanDeBeurt == Kleur.Wit && lstGeschiedenis.Items.Count >= 2) ? 2 : 1;
+            for (int i = 0; i < aantalTerug; i++)
+            {
+                if (_bord.MaakZetOngedaan() && lstGeschiedenis.Items.Count > 0)
+                {
+                    lstGeschiedenis.Items.RemoveAt(lstGeschiedenis.Items.Count - 1);
+                }
+            }
+
+            _laatsteEngineZet = (_bord.LaatsteZet != null && _bord.LaatsteZet.VerplaatstStuk.Kleur == Kleur.Zwart)
+                ? _bord.LaatsteZet
+                : null;
+
             Deselecteer();
+            ControleerSpelstatus();
         }
     }
 }

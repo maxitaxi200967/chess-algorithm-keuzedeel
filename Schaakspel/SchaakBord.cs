@@ -3,12 +3,42 @@ using System.Collections.Generic;
 
 namespace Schaakspel
 {
+    [Flags]
+    public enum RokadeRechten
+    {
+        Geen = 0,
+        WitKort = 1,
+        WitLang = 2,
+        ZwartKort = 4,
+        ZwartLang = 8,
+        Alle = WitKort | WitLang | ZwartKort | ZwartLang
+    }
+
     public class SchaakBord
     {
+        private struct BordStatus
+        {
+            public RokadeRechten Rokade;
+            public int EnPassantRij;
+            public int EnPassantKolom;
+        }
+
         public SchaakStuk[,] Veld { get; private set; }
         private readonly Stack<Zet> _geschiedenis = new Stack<Zet>();
+        private readonly Stack<BordStatus> _statusGeschiedenis = new Stack<BordStatus>();
 
         public Kleur AanDeBeurt { get; private set; }
+        public RokadeRechten Rokade { get; private set; }
+        public int EnPassantRij { get; private set; }
+        public int EnPassantKolom { get; private set; }
+        public Zet LaatsteZet => _geschiedenis.Count > 0 ? _geschiedenis.Peek() : null;
+
+        public List<Zet> GeefZetGeschiedenis()
+        {
+            var lijst = new List<Zet>(_geschiedenis);
+            lijst.Reverse();
+            return lijst;
+        }
 
         public SchaakBord()
         {
@@ -49,7 +79,11 @@ namespace Schaakspel
             Veld[7, 7] = new SchaakStuk(Kleur.Wit, StukType.Toren);
 
             AanDeBeurt = Kleur.Wit;
+            Rokade = RokadeRechten.Alle;
+            EnPassantRij = -1;
+            EnPassantKolom = -1;
             _geschiedenis.Clear();
+            _statusGeschiedenis.Clear();
         }
 
         // ==========================================
@@ -58,7 +92,19 @@ namespace Schaakspel
 
         public void DoeZet(Zet zet)
         {
+            _statusGeschiedenis.Push(new BordStatus
+            {
+                Rokade = Rokade,
+                EnPassantRij = EnPassantRij,
+                EnPassantKolom = EnPassantKolom
+            });
+
             Veld[zet.VanRij, zet.VanKolom] = null;
+
+            if (zet.IsEnPassant)
+            {
+                Veld[zet.VanRij, zet.NaarKolom] = null;
+            }
 
             if (zet.IsPromotie)
             {
@@ -69,8 +115,53 @@ namespace Schaakspel
                 Veld[zet.NaarRij, zet.NaarKolom] = zet.VerplaatstStuk;
             }
 
+            if (zet.IsRokade)
+            {
+                bool isKort = zet.NaarKolom > zet.VanKolom;
+                int torenVanK = isKort ? 7 : 0;
+                int torenNaarK = isKort ? 5 : 3;
+                Veld[zet.VanRij, torenNaarK] = Veld[zet.VanRij, torenVanK];
+                Veld[zet.VanRij, torenVanK] = null;
+            }
+
+            WerkRokadeRechtenBij(zet);
+            WerkEnPassantBij(zet);
+
             _geschiedenis.Push(zet);
             AanDeBeurt = (AanDeBeurt == Kleur.Wit) ? Kleur.Zwart : Kleur.Wit;
+        }
+
+        private void WerkRokadeRechtenBij(Zet zet)
+        {
+            if (zet.VerplaatstStuk.Type == StukType.Koning)
+            {
+                Rokade &= (zet.VerplaatstStuk.Kleur == Kleur.Wit)
+                    ? ~(RokadeRechten.WitKort | RokadeRechten.WitLang)
+                    : ~(RokadeRechten.ZwartKort | RokadeRechten.ZwartLang);
+            }
+
+            if ((zet.VanRij == 7 && zet.VanKolom == 7) || (zet.NaarRij == 7 && zet.NaarKolom == 7))
+                Rokade &= ~RokadeRechten.WitKort;
+            if ((zet.VanRij == 7 && zet.VanKolom == 0) || (zet.NaarRij == 7 && zet.NaarKolom == 0))
+                Rokade &= ~RokadeRechten.WitLang;
+            if ((zet.VanRij == 0 && zet.VanKolom == 7) || (zet.NaarRij == 0 && zet.NaarKolom == 7))
+                Rokade &= ~RokadeRechten.ZwartKort;
+            if ((zet.VanRij == 0 && zet.VanKolom == 0) || (zet.NaarRij == 0 && zet.NaarKolom == 0))
+                Rokade &= ~RokadeRechten.ZwartLang;
+        }
+
+        private void WerkEnPassantBij(Zet zet)
+        {
+            if (zet.VerplaatstStuk.Type == StukType.Pion && Math.Abs(zet.NaarRij - zet.VanRij) == 2)
+            {
+                EnPassantRij = (zet.VanRij + zet.NaarRij) / 2;
+                EnPassantKolom = zet.VanKolom;
+            }
+            else
+            {
+                EnPassantRij = -1;
+                EnPassantKolom = -1;
+            }
         }
 
         public bool MaakZetOngedaan()
@@ -78,8 +169,31 @@ namespace Schaakspel
             if (_geschiedenis.Count == 0) return false;
 
             Zet laatsteZet = _geschiedenis.Pop();
+            BordStatus vorigeStatus = _statusGeschiedenis.Pop();
+            Rokade = vorigeStatus.Rokade;
+            EnPassantRij = vorigeStatus.EnPassantRij;
+            EnPassantKolom = vorigeStatus.EnPassantKolom;
+
             Veld[laatsteZet.VanRij, laatsteZet.VanKolom] = laatsteZet.VerplaatstStuk;
-            Veld[laatsteZet.NaarRij, laatsteZet.NaarKolom] = laatsteZet.GeslagenStuk;
+
+            if (laatsteZet.IsEnPassant)
+            {
+                Veld[laatsteZet.NaarRij, laatsteZet.NaarKolom] = null;
+                Veld[laatsteZet.VanRij, laatsteZet.NaarKolom] = laatsteZet.GeslagenStuk;
+            }
+            else
+            {
+                Veld[laatsteZet.NaarRij, laatsteZet.NaarKolom] = laatsteZet.GeslagenStuk;
+            }
+
+            if (laatsteZet.IsRokade)
+            {
+                bool isKort = laatsteZet.NaarKolom > laatsteZet.VanKolom;
+                int torenVanK = isKort ? 7 : 0;
+                int torenNaarK = isKort ? 5 : 3;
+                Veld[laatsteZet.VanRij, torenVanK] = Veld[laatsteZet.VanRij, torenNaarK];
+                Veld[laatsteZet.VanRij, torenNaarK] = null;
+            }
 
             AanDeBeurt = (AanDeBeurt == Kleur.Wit) ? Kleur.Zwart : Kleur.Wit;
             return true;
@@ -93,6 +207,9 @@ namespace Schaakspel
                     kopie.Veld[r, k] = Veld[r, k];
 
             kopie.AanDeBeurt = AanDeBeurt;
+            kopie.Rokade = Rokade;
+            kopie.EnPassantRij = EnPassantRij;
+            kopie.EnPassantKolom = EnPassantKolom;
             return kopie;
         }
 
@@ -339,6 +456,14 @@ namespace Schaakspel
                         bool isPromotie = (volgendeRij == promotieRij);
                         zetten.Add(new Zet(r, k, volgendeRij, sk, stuk, doel, isPromotie));
                     }
+                    else if (volgendeRij == EnPassantRij && sk == EnPassantKolom && doel == null)
+                    {
+                        SchaakStuk naastPion = Veld[r, sk];
+                        if (naastPion != null && naastPion.Type == StukType.Pion && naastPion.Kleur != stuk.Kleur)
+                        {
+                            zetten.Add(new Zet(r, k, volgendeRij, sk, stuk, naastPion, false, false, true));
+                        }
+                    }
                 }
             }
         }
@@ -408,6 +533,45 @@ namespace Schaakspel
                         {
                             zetten.Add(new Zet(r, k, nr, nk, stuk, doel));
                         }
+                    }
+                }
+            }
+
+            // Rokade (korte en lange rokade)
+            int startRij = (stuk.Kleur == Kleur.Wit) ? 7 : 0;
+            if (r == startRij && k == 4)
+            {
+                Kleur tegenstander = (stuk.Kleur == Kleur.Wit) ? Kleur.Zwart : Kleur.Wit;
+                RokadeRechten kortRecht = (stuk.Kleur == Kleur.Wit) ? RokadeRechten.WitKort : RokadeRechten.ZwartKort;
+                RokadeRechten langRecht = (stuk.Kleur == Kleur.Wit) ? RokadeRechten.WitLang : RokadeRechten.ZwartLang;
+
+                if (!IsVeldAangevallen(startRij, 4, tegenstander))
+                {
+                    // Korte rokade (koningsvleugel)
+                    if ((Rokade & kortRecht) != 0 &&
+                        Veld[startRij, 5] == null &&
+                        Veld[startRij, 6] == null &&
+                        Veld[startRij, 7] != null &&
+                        Veld[startRij, 7].Type == StukType.Toren &&
+                        Veld[startRij, 7].Kleur == stuk.Kleur &&
+                        !IsVeldAangevallen(startRij, 5, tegenstander) &&
+                        !IsVeldAangevallen(startRij, 6, tegenstander))
+                    {
+                        zetten.Add(new Zet(startRij, 4, startRij, 6, stuk, null, false, true, false));
+                    }
+
+                    // Lange rokade (damevleugel)
+                    if ((Rokade & langRecht) != 0 &&
+                        Veld[startRij, 1] == null &&
+                        Veld[startRij, 2] == null &&
+                        Veld[startRij, 3] == null &&
+                        Veld[startRij, 0] != null &&
+                        Veld[startRij, 0].Type == StukType.Toren &&
+                        Veld[startRij, 0].Kleur == stuk.Kleur &&
+                        !IsVeldAangevallen(startRij, 3, tegenstander) &&
+                        !IsVeldAangevallen(startRij, 2, tegenstander))
+                    {
+                        zetten.Add(new Zet(startRij, 4, startRij, 2, stuk, null, false, true, false));
                     }
                 }
             }
